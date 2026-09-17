@@ -1,6 +1,7 @@
 /**
- * ToolsLEDSolution.lf
- * LED blink solution using a reusable reactor.
+ * 
+ ToolsLEDSolution.lf
+ LED Blink solution, with LED reusable reactor
  */
 target C {
   platform: {

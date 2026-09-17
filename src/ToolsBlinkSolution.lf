@@ -1,6 +1,7 @@
 /**
  * ToolsBlinkSolution.lf
- * Lab 1 LF program to blink the LED with two timers.
+ Lab 1
+ LF program to blink the LED, with 2 timers
  */
 target C {
   platform: {
@@ -16,14 +17,14 @@ preamble {=
 =}
 
 main reactor {
-  // Two timers with the same period, offset by half a period.
+  //2 timers, out of sync with half time period
   timer turn_on(0, 500 ms)
   timer turn_off(250 ms, 500 ms)
 
   reaction(startup) {=
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    gpio_put(PICO_DEFAULT_LED_PIN, true); // The LED is active-low, so true means off.
+    gpio_put(PICO_DEFAULT_LED_PIN, true); //active low, so we want to start with the LED offs
   =}
 
   reaction(turn_on) {=

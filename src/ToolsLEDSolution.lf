@@ -1,5 +1,6 @@
 /**
- * Compose the reusable LED reactor with two periodic event sources.
+ * ToolsLEDSolution.lf
+ * LED blink solution using a reusable reactor.
  */
 target C {
   platform: {

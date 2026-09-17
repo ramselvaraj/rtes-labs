@@ -1,5 +1,6 @@
 /**
- * Blink the Pololu 3pi+ LED with independent on and off timers.
+ * ToolsBlinkSolution.lf
+ * Lab 1 LF program to blink the LED with two timers.
  */
 target C {
   platform: {
@@ -15,14 +16,14 @@ preamble {=
 =}
 
 main reactor {
-  // The timers have the same period but are half a period out of phase.
+  // Two timers with the same period, offset by half a period.
   timer turn_on(0, 500 ms)
   timer turn_off(250 ms, 500 ms)
 
   reaction(startup) {=
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
-    gpio_put(PICO_DEFAULT_LED_PIN, true); // The 3pi+ LED is active low.
+    gpio_put(PICO_DEFAULT_LED_PIN, true); // The LED is active-low, so true means off.
   =}
 
   reaction(turn_on) {=

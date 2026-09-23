@@ -1,0 +1,32 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+preamble {=
+  #include <math.h>
+=}
+
+reactor Tilt {
+  input x: float
+  input y: float
+  input z: float
+
+  output pitch: float
+  output roll: float
+
+  reaction(x, y, z) -> pitch, roll {=
+    float ax = x->value;
+    float ay = y->value;
+    float az = z->value;
+
+    float pitch_rad = atan2f(ax, sqrtf(ay * ay + az * az));
+    float roll_rad = atan2f(ay, sqrtf(ax * ax + az * az));
+
+    lf_set(pitch, pitch_rad * 180.0 / 3.14159265358979323846);
+    lf_set(roll, roll_rad * 180.0 / 3.14159265358979323846);
+  =}
+}

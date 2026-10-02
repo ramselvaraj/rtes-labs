@@ -1,0 +1,47 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+preamble {=
+  #include <stdint.h>
+  #include <stdio.h>
+=}
+
+main reactor {
+  timer t(0, 250 ms)
+  state led_on: bool = false
+
+  reaction(startup) {=
+    const uint32_t pin_mask = 1u << 25;
+    volatile uint32_t *gpio_oe = (volatile uint32_t *)(0xd0000000u + 0x20);
+    volatile uint32_t *gpio_out = (volatile uint32_t *)(0xd0000000u + 0x10);
+
+    // Configure GPIO 25 as an output.
+    *gpio_oe = pin_mask;
+
+    // Initialize the LED to off. On the 3pi+ robot, the LED is active low.
+    *gpio_out = 0;
+  =}
+
+  reaction(t) {=
+    const uint32_t pin_mask = 1u << 25;
+    volatile uint32_t *gpio_out_set = (volatile uint32_t *)(0xd0000000u + 0x14);
+    volatile uint32_t *gpio_out_clr = (volatile uint32_t *)(0xd0000000u + 0x18);
+
+    self->led_on = !self->led_on;
+
+    if (self->led_on) {
+      // LED is active low: set the pin to 0 to turn it on.
+      *gpio_out_clr = pin_mask;
+    } else {
+      // LED is active low: set the pin to 1 to turn it off.
+      *gpio_out_set = pin_mask;
+    }
+
+    printf("LED State: %s\n", self->led_on ? "ON" : "OFF");
+  =}
+}

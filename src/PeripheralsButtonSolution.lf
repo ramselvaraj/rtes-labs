@@ -1,0 +1,41 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "lib/Display.lf"
+
+preamble {=
+  #include <stdint.h>
+  #include <stdio.h>
+=}
+
+main reactor {
+  d = new Display()
+  timer tick(0, 250 ms)
+
+  reaction(startup) {=
+    const uint32_t pin_mask = 1u << 25;
+    volatile uint32_t *gpio_oe = (volatile uint32_t *)(0xd0000000u + 0x20);
+    volatile uint32_t *gpio_out = (volatile uint32_t *)(0xd0000000u + 0x10);
+
+    // Configure GPIO 25 as an input.
+    *gpio_oe = 0;
+    *gpio_out = 0;
+  =}
+
+  reaction(tick) -> d.line0 {=
+    const uint32_t pin_mask = 1u << 25;
+    volatile uint32_t *gpio_in = (volatile uint32_t *)(0xd0000000u + 0x00);
+
+    // Button A is wired to GPIO25 and is active low.
+    bool pressed = ((*gpio_in & pin_mask) == 0);
+
+    static char buf[17];
+    snprintf(buf, 17, "Button A: %s", pressed ? "PRESSED" : "RELEASED");
+    lf_set(d.line0, buf);
+  =}
+}

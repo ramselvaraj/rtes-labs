@@ -1,3 +1,12 @@
+/**
+ * Blink the default LED on the Pololu 3pi+ 2040 robot by writing directly to the
+ * RP2040 SIO memory-mapped registers instead of using the SDK `gpio_put` function.
+ *
+ * Register addresses
+ *   SIO_BASE        = 0xd0000000
+ *   GPIO_OUT_SET    = SIO_BASE + 0x014  (0xd0000014)
+ *   GPIO_OUT_CLR    = SIO_BASE + 0x018  (0xd0000018)
+ */
 target C {
   platform: {
     name: "rp2040",
@@ -7,8 +16,23 @@ target C {
 }
 
 preamble {=
-  #include <stdint.h>
   #include <stdio.h>
+  #include <pico/stdlib.h>
+  #include <hardware/gpio.h>
+
+  // Memory-mapped SIO output registers used to drive a GPIO pin.
+  #define DIRECT_GPIO_OUT_SET (SIO_BASE + 0x014u)
+  #define DIRECT_GPIO_OUT_CLR (SIO_BASE + 0x018u)
+
+  // 
+  static inline void direct_gpio_write(uint gpio, bool value) {
+    uint32_t mask = 1u << gpio;
+    if (value) {
+      *(volatile uint32_t *)DIRECT_GPIO_OUT_SET = mask;
+    } else {
+      *(volatile uint32_t *)DIRECT_GPIO_OUT_CLR = mask;
+    }
+  }
 =}
 
 main reactor {
@@ -16,32 +40,15 @@ main reactor {
   state led_on: bool = false
 
   reaction(startup) {=
-    const uint32_t pin_mask = 1u << 25;
-    volatile uint32_t *gpio_oe = (volatile uint32_t *)(0xd0000000u + 0x20);
-    volatile uint32_t *gpio_out = (volatile uint32_t *)(0xd0000000u + 0x10);
-
-    // Configure GPIO 25 as an output.
-    *gpio_oe = pin_mask;
-
-    // Initialize the LED to off. On the 3pi+ robot, the LED is active low.
-    *gpio_out = 0;
+    // old SDK code
+    gpio_init(PICO_DEFAULT_LED_PIN);
+    gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
   =}
 
   reaction(t) {=
-    const uint32_t pin_mask = 1u << 25;
-    volatile uint32_t *gpio_out_set = (volatile uint32_t *)(0xd0000000u + 0x14);
-    volatile uint32_t *gpio_out_clr = (volatile uint32_t *)(0xd0000000u + 0x18);
-
     self->led_on = !self->led_on;
-
-    if (self->led_on) {
-      // LED is active low: set the pin to 0 to turn it on.
-      *gpio_out_clr = pin_mask;
-    } else {
-      // LED is active low: set the pin to 1 to turn it off.
-      *gpio_out_set = pin_mask;
-    }
-
-    printf("LED State: %s\n", self->led_on ? "ON" : "OFF");
+    printf("LED State: %b\n", self->led_on);
+    // The yellow LED is active low: clear the pin to turn it on, set it to turn it off.
+    direct_gpio_write(PICO_DEFAULT_LED_PIN, !self->led_on);
   =}
 }

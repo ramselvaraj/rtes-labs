@@ -1,3 +1,13 @@
+/**
+ * Poll button A (GP25) every 250 ms and show its state on the LCD display.
+ *
+ * On the Pololu 3pi+ 2040 robot button A shares GP25 with the yellow LED, so the
+ * pin cannot be used as an output. Instead we configure it as a pulled-up input
+ * and report its state on the display.
+ *
+ *   SIO_BASE     = 0xd0000000
+ *   GPIO_IN      = SIO_BASE + 0x004  (0xd0000004)
+ */
 target C {
   platform: {
     name: "rp2040",
@@ -9,33 +19,41 @@ target C {
 import Display from "lib/Display.lf"
 
 preamble {=
-  #include <stdint.h>
   #include <stdio.h>
+  #include <pico/stdlib.h>
+  #include <hardware/gpio.h>
+
+  // Button A is wired to the same pin as the yellow LED.
+  #define BUTTON_A_PIN PICO_DEFAULT_LED_PIN
+  // SIO input register holding the current logic level of every GPIO pin.
+  #define DIRECT_GPIO_IN (SIO_BASE + 0x004u)
+
+  static inline bool direct_gpio_get(uint gpio) {
+    uint32_t in = *(volatile uint32_t *)DIRECT_GPIO_IN;
+    uint32_t mask = 1u << gpio;
+    if (in & mask) {
+      return true;
+    }
+    return false;
+  }
 =}
 
 main reactor {
+  timer t(0, 250 ms)
   d = new Display()
-  timer tick(0, 250 ms)
+  state pressed: bool = false
 
   reaction(startup) {=
-    const uint32_t pin_mask = 1u << 25;
-    volatile uint32_t *gpio_oe = (volatile uint32_t *)(0xd0000000u + 0x20);
-    volatile uint32_t *gpio_out = (volatile uint32_t *)(0xd0000000u + 0x10);
-
-    // Configure GPIO 25 as an input.
-    *gpio_oe = 0;
-    *gpio_out = 0;
+    gpio_init(BUTTON_A_PIN);
+    gpio_set_dir(BUTTON_A_PIN, GPIO_IN);
+    gpio_pull_up(BUTTON_A_PIN);
   =}
 
-  reaction(tick) -> d.line0 {=
-    const uint32_t pin_mask = 1u << 25;
-    volatile uint32_t *gpio_in = (volatile uint32_t *)(0xd0000000u + 0x00);
-
-    // Button A is wired to GPIO25 and is active low.
-    bool pressed = ((*gpio_in & pin_mask) == 0);
-
-    static char buf[17];
-    snprintf(buf, 17, "Button A: %s", pressed ? "PRESSED" : "RELEASED");
+  reaction(t) -> d.line0 {=
+    // Pressing button A pulls the pin to ground, so it reads low when pressed.
+    self->pressed = !direct_gpio_get(BUTTON_A_PIN);
+    static char buf[24];
+    snprintf(buf, sizeof(buf), "Btn A: %s", self->pressed ? "PRESSED" : "RELEASED");
     lf_set(d.line0, buf);
   =}
 }

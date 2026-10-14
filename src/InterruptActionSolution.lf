@@ -1,0 +1,38 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true,
+  keepalive: true
+}
+
+preamble {=
+  #include <hardware/gpio.h>
+  #include <stdio.h>
+
+  static void* button_action = NULL;
+
+  static void button_interrupt_handler(uint gpio, uint32_t events) {
+    if (gpio == 25 && button_action != NULL) {
+      lf_schedule(button_action, 0);
+    }
+  }
+=}
+
+main reactor {
+  physical action a
+
+  reaction(startup) -> a {=
+    button_action = a;
+    gpio_init(25);
+    gpio_set_dir(25, GPIO_IN);
+    gpio_pull_up(25);
+    gpio_set_irq_enabled_with_callback(25, GPIO_IRQ_EDGE_FALL, true, button_interrupt_handler);
+  =}
+
+  reaction(a) {=
+    printf("Elapsed since last button push: %lld ms\n",
+      (long long) (lf_time_logical_elapsed() / MSEC(1)));
+  =}
+}

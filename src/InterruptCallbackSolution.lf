@@ -1,0 +1,26 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true,
+  keepalive: true
+}
+
+preamble {=
+  #include <hardware/gpio.h>
+  #include <stdio.h>
+
+  static void button_interrupt_handler(uint gpio, uint32_t events) {
+    printf("gpio=%u events=0x%lx\n", gpio, (unsigned long) events);
+  }
+=}
+
+main reactor {
+  reaction(startup) {=
+    gpio_init(25);
+    gpio_set_dir(25, GPIO_IN);
+    gpio_pull_up(25);
+    gpio_set_irq_enabled_with_callback(25, GPIO_IRQ_EDGE_FALL, true, button_interrupt_handler);
+  =}
+}

@@ -1,0 +1,390 @@
+//HillClimbSolution.lf
+//climb the ramp, turn around at the top, drive back down, and avoid the edges
+//start up: roll over light and dark for 5 s, place the robot on the ramp facing uphill, hold it still
+//if the robot steers away from uphill, set roll_sign to -1
+
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display, Encoders, Gyro, Accelerometer, Line, MotorsWithFeedback from <pololu-3pi-c>
+
+preamble {=
+  #include <math.h>
+
+  static inline float clampf(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+=}
+
+reactor PhysicalGyroZ(settle_samples: int = 20, calibration_samples: int = 40) {
+  input trigger: bool
+  output z: float
+  g = new Gyro()
+  state angle: float = 0.0
+  state bias: float = 0.0
+  state count: int = 0
+  state prev_rate: float = 0.0
+  state prev_time: instant_t = 0
+
+  trigger -> g.trigger
+
+  reaction(g.z) -> z {=
+    if (self->count < self->settle_samples + self->calibration_samples) {
+      if (self->count >= self->settle_samples) {
+        self->bias += g.z->value;  //sum of the still readings
+      }
+      self->count++;
+      if (self->count == self->settle_samples + self->calibration_samples) {
+        self->bias /= (float)self->calibration_samples;  //mean of still readings is the bias
+      }
+      return;  //no output until calibrated
+    }
+    float rate = g.z->value - self->bias;  //remove the bias
+    instant_t now = lf_time_physical();
+    if (self->prev_time != 0) {
+      float interval = (float)(now - self->prev_time) * 1e-9f;
+      self->angle += (rate + self->prev_rate) * interval / 2.0f;  //trapezoidal rule
+    }
+    self->prev_rate = rate;
+    self->prev_time = now;
+    lf_set(z, self->angle);
+  =}
+}
+
+reactor Robot(
+    threshold: int = 500,        //line readings at or above this count as dark
+    wheel_diameter: float = 0.03175,
+    up_speed: float = 0.12,      //m/s
+    down_speed: float = 0.10,
+    back_speed: float = 0.10,
+    max_speed: float = 0.30,
+    steer_gain: float = 0.010,   //m/s of wheel speed difference per degree of roll, climbing
+    down_gain: float = 0.010,    //same, descending
+    max_steer: float = 0.08,
+    roll_sign: float = 1.0,      //-1.0 if the robot steers away from uphill
+    spin_speed: float = 0.08,    //spin toward uphill when facing downhill
+    spin_pitch: float = 6.0,     //degrees
+    tilt_filter: float = 0.2,    //low-pass filter coefficient
+    climb_pitch: float = 8.0,    //pitch in degrees that counts as on the slope
+    flat_pitch: float = 4.0,     //pitch in degrees that counts as flat
+    flat_samples: int = 10,      //flat samples in a row (20 ms each) to call it flat
+    top_distance: float = 0.05,  //meters to keep driving after the top is seen
+    back_distance: float = 0.06, //meters
+    side_angle: float = 45.0,    //degrees, edge on one side
+    front_angle: float = 120.0,  //degrees, edge in front
+    turn_fast: float = 0.12,     //m/s while turning
+    turn_slow: float = 0.07,     //m/s near the end of a turn
+    slow_zone: float = 30.0,
+    coast_margin: float = 10.0   //stop this many degrees early, the robot coasts
+) {
+  input left_angle: int32_t
+  input right_angle: int32_t
+  input reflect: uint16_t[5]
+  input z: float
+  input ax: float
+  input ay: float
+  input az: float
+  output left_speed: float
+  output right_speed: float
+  output notify: string
+
+  //latest sensor values
+  state left_a: int32_t = 0
+  state right_a: int32_t = 0
+  state angle: float = 0.0
+  state pitch: float = 0.0  //filtered, degrees
+  state roll: float = 0.0
+  state l: bool = false
+  state c: bool = false
+  state r: bool = false
+  //values when the mode was entered
+  state start_d: float = 0.0
+  state start_angle: float = 0.0
+  //progress of the trip
+  state going_up: bool = true
+  state climbed: bool = false     //pitch has been steeply positive
+  state top_seen: bool = false    //flat after climbing
+  state top_start_d: float = 0.0
+  state descended: bool = false   //pitch has been steeply negative going down
+  state flat_count: int = 0
+  //the turn chosen when an edge was seen, or at the top
+  state turn_left: bool = true
+  state turn_target: float = 0.0
+  state turn_is_top: bool = false
+  state next_left: bool = true  //alternates the direction for edges in front
+
+  //meters driven, average of both wheels
+  method distance(): float {=
+    return (self->left_a + self->right_a) / 2.0f * (float)M_PI * self->wheel_diameter / 360.0f;
+  =}
+
+  //choose the turn for an edge: away from it, farther if it is in front
+  method pick_turn() {=
+    self->turn_is_top = false;
+    if (self->l && !self->r) {
+      self->turn_left = false;
+    } else if (self->r && !self->l) {
+      self->turn_left = true;
+    } else {
+      self->turn_left = self->next_left;
+      self->next_left = !self->next_left;
+    }
+    self->turn_target = (self->c || (self->l && self->r)) ? self->front_angle : self->side_angle;
+  =}
+
+  method top_turn() {=
+    self->turn_is_top = true;
+    self->turn_left = true;
+    self->turn_target = 180.0f;
+  =}
+
+  reaction(left_angle, right_angle, reflect, z, ax, ay, az) {=
+    if (left_angle->is_present) self->left_a = left_angle->value;
+    if (right_angle->is_present) self->right_a = right_angle->value;
+    if (z->is_present) self->angle = z->value;
+
+    if (reflect->is_present) {
+      uint16_t *v = reflect->value;
+      int t = self->threshold;
+      self->l = v[0] >= t || v[1] >= t;
+      self->c = v[1] >= t || v[2] >= t || v[3] >= t;
+      self->r = v[3] >= t || v[4] >= t;
+    }
+
+    if (ax->is_present && ay->is_present && az->is_present) {
+      float x = ax->value, y = ay->value, w = az->value;
+      float p = atan2f(x, sqrtf(y * y + w * w)) * 180.0f / (float)M_PI;
+      float r = atan2f(y, sqrtf(x * x + w * w)) * 180.0f / (float)M_PI;
+      self->pitch += self->tilt_filter * (p - self->pitch);  //low-pass filter
+      self->roll += self->tilt_filter * (r - self->roll);
+    }
+  =}
+
+  //wait until the gyro is calibrated (first z)
+  initial mode WAITING {
+    reaction(reset) -> notify {=
+      lf_set(notify, "WAITING");
+    =}
+
+    reaction(z) -> reset(CLIMB) {=
+      lf_set_mode(CLIMB);
+    =}
+  }
+
+  mode CLIMB {
+    reaction(reset) -> notify {=
+      self->flat_count = 0;
+      lf_set(notify, "CLIMB");
+    =}
+
+    reaction(z) -> left_speed, right_speed, reset(BACKING), reset(TURNING) {=
+      float d = distance();
+      bool flat = fabsf(self->pitch) < self->flat_pitch;
+      bool edge = self->l || self->c || self->r;
+
+      //top: steep, then flat for a while
+      if (self->pitch >= self->climb_pitch) {
+        self->climbed = true;
+      }
+      if (self->climbed && !self->top_seen) {
+        self->flat_count = flat ? self->flat_count + 1 : 0;
+        if (self->flat_count >= self->flat_samples) {
+          self->top_seen = true;
+          self->top_start_d = d;
+        }
+      }
+
+      if (edge) {
+        if (self->climbed && (self->top_seen || flat)) {
+          //edge on the plateau, this is the top
+          self->top_seen = true;
+          top_turn();
+        } else {
+          pick_turn();
+        }
+        lf_set_mode(BACKING);
+      } else if (self->top_seen && d - self->top_start_d >= self->top_distance) {
+        //on the plateau, turn around
+        top_turn();
+        lf_set_mode(TURNING);
+      } else if (self->pitch < -self->spin_pitch) {
+        //facing downhill, spin toward uphill
+        float s = (self->roll_sign * self->roll >= 0.0f) ? 1.0f : -1.0f;
+        lf_set(left_speed, -s * self->spin_speed);
+        lf_set(right_speed, s * self->spin_speed);
+      } else {
+        //steer to keep the roll near zero, roll > 0 slows the left wheel
+        float adjust = clampf(self->steer_gain * self->roll_sign * self->roll,
+            -self->max_steer, self->max_steer);
+        lf_set(left_speed, clampf(self->up_speed - adjust, 0.0f, self->max_speed));
+        lf_set(right_speed, clampf(self->up_speed + adjust, 0.0f, self->max_speed));
+      }
+    =}
+  }
+
+  mode DESCEND {
+    reaction(reset) -> notify {=
+      self->flat_count = 0;
+      self->descended = false;
+      lf_set(notify, "DESCEND");
+    =}
+
+    reaction(z) -> left_speed, right_speed, reset(BACKING), reset(DONE) {=
+      bool flat = fabsf(self->pitch) < self->flat_pitch;
+      bool edge = self->l || self->c || self->r;
+
+      //bottom: steeply downhill, then flat for a while
+      if (self->pitch <= -self->climb_pitch) {
+        self->descended = true;
+      }
+      if (self->descended) {
+        self->flat_count = flat ? self->flat_count + 1 : 0;
+      }
+      bool bottom = self->descended && self->flat_count >= self->flat_samples;
+
+      if (bottom || (self->descended && flat && edge)) {
+        lf_set_mode(DONE);
+      } else if (edge) {
+        pick_turn();
+        lf_set_mode(BACKING);
+      } else {
+        //facing downhill, so the steering is the opposite of climbing
+        float adjust = clampf(self->down_gain * self->roll_sign * self->roll,
+            -self->max_steer, self->max_steer);
+        lf_set(left_speed, clampf(self->down_speed + adjust, 0.0f, self->max_speed));
+        lf_set(right_speed, clampf(self->down_speed - adjust, 0.0f, self->max_speed));
+      }
+    =}
+  }
+
+  mode BACKING {
+    reaction(reset) -> notify {=
+      self->start_d = distance();
+      lf_set(notify, "BACKING");
+    =}
+
+    reaction(z) -> left_speed, right_speed, reset(TURNING) {=
+      if (distance() - self->start_d <= -self->back_distance) {
+        lf_set_mode(TURNING);
+      } else {
+        lf_set(left_speed, -self->back_speed);
+        lf_set(right_speed, -self->back_speed);
+      }
+    =}
+  }
+
+  mode TURNING {
+    reaction(reset) -> notify {=
+      self->start_angle = self->angle;
+      lf_set(notify, self->turn_is_top ? "TOP: TURN" : "TURNING");
+    =}
+
+    reaction(z) -> left_speed, right_speed, reset(CLIMB), reset(DESCEND) {=
+      float turned = fabsf(self->angle - self->start_angle);
+      //slow down near the target angle
+      float ts = (self->turn_target - turned > self->slow_zone) ? self->turn_fast : self->turn_slow;
+      if (turned >= self->turn_target - self->coast_margin) {
+        if (self->turn_is_top) {
+          self->going_up = false;  //facing downhill now
+        }
+        //lf_set_mode is a macro, so it cannot take a conditional expression
+        if (self->going_up) {
+          lf_set_mode(CLIMB);
+        } else {
+          lf_set_mode(DESCEND);
+        }
+      } else if (self->turn_left) {
+        //spin in place
+        lf_set(left_speed, -ts);
+        lf_set(right_speed, ts);
+      } else {
+        lf_set(left_speed, ts);
+        lf_set(right_speed, -ts);
+      }
+    =}
+  }
+
+  mode DONE {
+    reaction(reset) -> notify {=
+      lf_set(notify, "DONE");
+    =}
+
+    reaction(z) -> left_speed, right_speed {=
+      lf_set(left_speed, 0.0f);
+      lf_set(right_speed, 0.0f);
+    =}
+  }
+}
+
+main reactor(
+    calibration_time: time = 5 s,  //roll over light and dark
+    placement_time: time = 3 s,    //time to place the robot
+    threshold: int = 500           //line readings at or above this count as dark
+) {
+  display = new Display()
+  motors = new MotorsWithFeedback()
+  encoder = new Encoders()
+  accel = new Accelerometer()
+  line = new Line()
+  gyro = new PhysicalGyroZ()
+  robot = new Robot(threshold = threshold)
+
+  timer t(0, 20 ms)
+  timer encoder_timer(0, 50 ms)  //motors with feedback works best at about 50 ms
+  timer end_calibration(calibration_time)
+  logical action start_gyro
+  state gyro_on: bool = false
+  state running: bool = false
+
+  encoder.left -> robot.left_angle
+  encoder.right -> robot.right_angle
+  encoder.left -> motors.left
+  encoder.right -> motors.right
+  line.reflect -> robot.reflect
+  gyro.z -> robot.z
+  accel.x -> robot.ax
+  accel.y -> robot.ay
+  accel.z -> robot.az
+
+  robot.left_speed -> motors.left_speed
+  robot.right_speed -> motors.right_speed
+  robot.notify -> display.line0
+
+  reaction(startup) -> display.line2 {=
+    lf_set(display.line2, "CALIBRATING");
+  =}
+
+  reaction(end_calibration) -> line.calibrate, display.line2, start_gyro {=
+    lf_set(line.calibrate, false);
+    lf_set(display.line2, "PLACE ROBOT");
+    lf_schedule(start_gyro, self->placement_time);
+  =}
+
+  reaction(start_gyro) -> display.line2 {=
+    self->gyro_on = true;  //the robot must be still while the gyro finds its bias
+    lf_set(display.line2, "HOLD STILL");
+  =}
+
+  reaction(encoder_timer) -> encoder.trigger {=
+    lf_set(encoder.trigger, true);
+  =}
+
+  reaction(t) -> gyro.trigger, accel.trigger, line.trigger {=
+    lf_set(accel.trigger, true);
+    lf_set(line.trigger, true);
+    if (self->gyro_on) lf_set(gyro.trigger, true);
+  =}
+
+  //must come after reaction(t), because gyro.z is caused by it
+  reaction(gyro.z) -> display.line2 {=
+    if (!self->running) {
+      self->running = true;
+      lf_set(display.line2, "");
+    }
+  =}
+}

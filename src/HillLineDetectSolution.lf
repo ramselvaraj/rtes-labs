@@ -1,0 +1,64 @@
+//HillLineDetectSolution.lf
+//use the line sensors and report back to screen
+
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Line, Display from <pololu-3pi-c>
+
+main reactor(
+    calibration_time: time = 5 s,
+    sample_period: time = 100 ms,
+    threshold: int = 500  //readings at or above this count as dark
+) {
+  line = new Line()
+  disp = new Display()
+
+  timer t(0, sample_period)
+  timer end_calibration(calibration_time)
+
+  //last values shown, -1 forces the first update
+  state last_left: int = -1
+  state last_center: int = -1
+  state last_right: int = -1
+
+  reaction(startup) -> disp.line0, disp.line1, disp.line2 {=
+    lf_set(disp.line0, "CALIBRATING");
+    lf_set(disp.line1, "Roll robot over");
+    lf_set(disp.line2, "light and dark.");
+  =}
+
+  reaction(end_calibration) -> line.calibrate, disp.line0, disp.line1, disp.line2 {=
+    lf_set(line.calibrate, false);  //switch line to measurement mode
+    lf_set(disp.line0, "");         //clear the instructions
+    lf_set(disp.line1, "");
+    lf_set(disp.line2, "");
+  =}
+
+  reaction(t) -> line.trigger {=
+    lf_set(line.trigger, true);
+  =}
+
+  reaction(line.reflect) -> disp.line0, disp.line1, disp.line2 {=
+    uint16_t *v = line.reflect->value;
+    int t = self->threshold;
+    bool left   = v[0] >= t || v[1] >= t;
+    bool center = v[1] >= t || v[2] >= t || v[3] >= t;
+    bool right  = v[3] >= t || v[4] >= t;
+
+    //redrawing the display is slow, only do it when something changed
+    if (left == self->last_left && center == self->last_center && right == self->last_right) return;
+    self->last_left = left;
+    self->last_center = center;
+    self->last_right = right;
+
+    lf_set(disp.line0, left ? "Left" : "");
+    lf_set(disp.line1, center ? "Center" : "");
+    lf_set(disp.line2, right ? "Right" : "");
+  =}
+}

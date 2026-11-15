@@ -1,0 +1,148 @@
+//TrackFollowSolution.lf
+//follow a dark track with the line sensors, stop where the track ends
+//start up: roll over track and floor for 5 s, then place the robot on the track
+
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display, Motors, Line from <pololu-3pi-c>
+
+reactor Follower(
+    threshold: int = 500,       //readings at or above this count as dark (on the track)
+    base_power: float = 0.12,
+    steer_gain: float = 0.05,   //extra power per sensor of error
+    damping: float = 0.03,      //reacts to how fast the error changes, stops the wobble
+    dead_zone: float = 0.3,     //smaller errors are shown as Straight
+    spin_power: float = 0.1,
+    lost_time: time = 1500 ms   //how long to look for the track before stopping
+) {
+  input go: bool
+  input reflect: uint16_t[5]
+  output left_power: float
+  output right_power: float
+  output notify: string
+
+  state last_error: float = 0.0
+  state last_dir: int = -1       //0 left, 1 straight, 2 right, -1 nothing shown yet
+  state spin_left: bool = true
+  state lost_start: instant_t = 0
+
+  //do nothing until the robot is placed on the track
+  initial mode WAITING {
+    reaction(go) -> reset(FOLLOW) {=
+      lf_set_mode(FOLLOW);
+    =}
+  }
+
+  mode FOLLOW {
+    reaction(reflect) -> left_power, right_power, notify, reset(LOST) {=
+      uint16_t *v = reflect->value;
+      float sum = 0.0f, weighted = 0.0f;
+      bool seen = false;
+      for (int i = 0; i < 5; i++) {
+        if (v[i] >= self->threshold) seen = true;
+        sum += v[i];
+        weighted += i * v[i];
+      }
+      if (!seen) {
+        lf_set_mode(LOST);
+        return;
+      }
+
+      //where the dark is: -2 far left, 0 centered, +2 far right
+      float error = weighted / sum - 2.0f;
+      float steer = self->steer_gain * error + self->damping * (error - self->last_error);
+      self->last_error = error;
+
+      //dark on the right, so speed up the left wheel and turn right
+      lf_set(left_power, self->base_power + steer);
+      lf_set(right_power, self->base_power - steer);
+
+      //show where the robot is heading, only when it changes because the display is slow
+      int dir = error < -self->dead_zone ? 0 : (error > self->dead_zone ? 2 : 1);
+      if (dir != self->last_dir) {
+        self->last_dir = dir;
+        lf_set(notify, dir == 0 ? "Left" : (dir == 1 ? "Straight" : "Right"));
+      }
+    =}
+  }
+
+  //no sensor sees the track: a sharp turn or the end of the track
+  mode LOST {
+    reaction(reset) -> notify {=
+      self->lost_start = lf_time_logical();
+      self->last_dir = -1;
+      self->spin_left = self->last_error < 0;  //spin toward where the track was last seen
+      lf_set(notify, self->spin_left ? "Left" : "Right");
+    =}
+
+    reaction(reflect) -> left_power, right_power, reset(FOLLOW), reset(DONE) {=
+      uint16_t *v = reflect->value;
+      bool seen = false;
+      for (int i = 0; i < 5; i++) {
+        if (v[i] >= self->threshold) seen = true;
+      }
+      if (seen) {
+        lf_set_mode(FOLLOW);
+      } else if (lf_time_logical() - self->lost_start >= self->lost_time) {
+        lf_set_mode(DONE);  //never found it again, this is the end
+      } else {
+        lf_set(left_power, self->spin_left ? -self->spin_power : self->spin_power);
+        lf_set(right_power, self->spin_left ? self->spin_power : -self->spin_power);
+      }
+    =}
+  }
+
+  mode DONE {
+    reaction(reset) -> left_power, right_power, notify {=
+      lf_set(left_power, 0.0f);
+      lf_set(right_power, 0.0f);
+      lf_set(notify, "Done");
+    =}
+  }
+}
+
+main reactor(
+    calibration_time: time = 5 s,  //roll over track and floor
+    placement_time: time = 3 s     //time to place the robot
+) {
+  display = new Display()
+  motors = new Motors()
+  line = new Line()
+  robot = new Follower()
+
+  timer t(0, 20 ms)
+  timer end_calibration(calibration_time)
+  logical action start
+
+  line.reflect -> robot.reflect
+  robot.left_power -> motors.left_power
+  robot.right_power -> motors.right_power
+  robot.notify -> display.line0
+
+  reaction(startup) -> display.line1, display.line2 {=
+    lf_set(display.line1, "CALIBRATING");
+    lf_set(display.line2, "Roll over track");
+  =}
+
+  reaction(end_calibration) -> line.calibrate, display.line1, display.line2, start {=
+    lf_set(line.calibrate, false);
+    lf_set(display.line1, "PLACE ROBOT");
+    lf_set(display.line2, "");
+    lf_schedule(start, self->placement_time);
+  =}
+
+  reaction(start) -> robot.go, display.line1 {=
+    lf_set(robot.go, true);
+    lf_set(display.line1, "");
+  =}
+
+  reaction(t) -> line.trigger {=
+    lf_set(line.trigger, true);
+  =}
+}

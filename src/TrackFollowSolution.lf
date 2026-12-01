@@ -15,7 +15,7 @@ import Display, Motors, Line from <pololu-3pi-c>
 reactor Follower(
     threshold: int = 500,       //readings at or above this count as dark (on the track)
     base_power: float = 0.12,
-    steer_gain: float = 0.05,   //extra power per sensor of error
+    steer_gain: float = 0.09,   //extra power per sensor of error
     damping: float = 0.03,      //reacts to how fast the error changes, stops the wobble
     dead_zone: float = 0.3,     //smaller errors are shown as Straight
     spin_power: float = 0.1,

@@ -1,3 +1,7 @@
+//ADASPolyglotSolution.lf
+//federated automatic braking: python vision, c braking
+//brake for a person in the middle of the road, or for the manual pedal
+
 target polyglot {
   protobufs: [ProtoAdas.proto],
   coordination: decentralized
@@ -28,7 +32,7 @@ reactor Camera {
 
   reaction(t) -> frame {=
     image_path = self.image_paths[self.index]
-    self.index = (self.index + 1) % len(self.image_paths) # Roll over when reaching the last image.
+    self.index = (self.index + 1) % len(self.image_paths) #start again after the last image
 
     image = self.io.read_image(str(image_path)).float().div(255.0)
     print(f"[camera] Sending {image_path.name} - {int(lf.time.physical_elapsed() / 1_000_000)} ms.")
@@ -60,8 +64,7 @@ reactor PedestrianDetector {
   =}
 
   reaction(frame) -> trigger_brake {=
-    # Spec: a person (COCO 1) with score >= 0.90 whose box center lies in the middle 30%-70% of
-    # the image width (the road area, inclusive) is a hazard.
+    #road area is the middle of the image, as fractions of its width
     score_threshold = 0.90
     road_region_left_fraction = 0.30
     road_region_right_fraction = 0.70
@@ -77,8 +80,7 @@ reactor PedestrianDetector {
     for label, score_tensor, box_tensor in zip(
         prediction["labels"], prediction["scores"], prediction["boxes"]
     ):
-        # label is a zero-dimensional tensor; .item() gives a Python int.
-        if label.item() != 1:  # 1 is "person" in the COCO categories.
+        if label.item() != 1:  #1 is person in coco
             continue
 
         score = score_tensor.item()
@@ -105,7 +107,7 @@ reactor PedestrianDetector {
 @language(C)
 reactor BrakePedal {
   preamble {=
-    // Thread to trigger an action once every second.
+    //thread that presses the pedal every 5 s
     void* detect_brake(void* actionref) {
         while(true) {
             lf_sleep(SEC(5));
@@ -143,7 +145,7 @@ reactor Brake {
   =} tardy
 
   reaction(brake_assistant) {=
-    // A tardy message keeps its original tag even if the current tag is adjusted.
+    //a tardy message keeps its original time in intended_tag
     instant_t intended_time = brake_assistant->intended_tag.time;
     if (intended_time == NEVER) {
       intended_time = lf_time_logical();
